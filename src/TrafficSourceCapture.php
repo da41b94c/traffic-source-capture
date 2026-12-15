@@ -20,13 +20,18 @@ final class TrafficSourceCapture
 		'yclid','gclid','fbclid','ysclid','gbraid','wbraid','msclkid','ttclid','vkclid','roistat','_openstat'
 	];
 
-	// AI: whitelist источников + whitelist medium (анти-подмена)
+	// Короткие имена AI-сервисов требуют явного utm_medium=ai_chat.
 	private static $AiUtmSources = [
 		'chatgpt','openai','gpt','claude','gemini','copilot','perplexity'
 	];
 
-	private static $AiUtmMediums = [
-		'ai_chat'
+	private static $MediumChannels = [
+		'email' => 'email', 'e-mail' => 'email', 'newsletter' => 'email',
+		'social' => 'social', 'social-media' => 'social', 'social_media' => 'social', 'sm' => 'social',
+		'organic' => 'organic', 'referral' => 'referral',
+		'cpc' => 'paid', 'ppc' => 'paid', 'cpa' => 'paid', 'cpm' => 'paid',
+		'paid' => 'paid', 'paid_social' => 'paid', 'paid-social' => 'paid',
+		'paid_search' => 'paid', 'display' => 'paid', 'banner' => 'paid',
 	];
 
 	// AI fallback по referrer (может не всегда приходить)
@@ -74,8 +79,13 @@ final class TrafficSourceCapture
 	 * $useCookieBackup=true: восстановит из cookie, если сессия пустая, и сохранит в cookie при фиксации.
 	 * $ttlSeconds: если задан и first-touch старше TTL — перезапишет (опционально).
 	 */
-	public static function Capture(array $server = null, array $get = null, $useCookieBackup = true, $ttlSeconds = 0)
+	public static function Capture($server = null, $get = null, $useCookieBackup = true, $ttlSeconds = 0)
 	{
+		// PHP 7.0 не поддерживает ?array, а PHP 8.4+ предупреждает об array = null.
+		if (($server !== null && !is_array($server)) || ($get !== null && !is_array($get))) {
+			throw new \TypeError('Capture expects arrays or null for $server and $get');
+		}
+
 		self::EnsureSession();
 
 		$server = is_array($server) ? $server : $_SERVER;
@@ -101,28 +111,13 @@ final class TrafficSourceCapture
 		// 1) UTM / click-id (достаём один раз)
 		$utm = self::ExtractUtm($get);
 
-		// 1.1) AI chats: строго по UTM
-		if (!empty($utm) && self::IsAiByUtmStrict($utm)) {
-			self::Save([
-				'Channel' => 'ai',
-				'FirstSeen' => $now,
-				'Landing' => $landing,
-				'Utm' => $utm,
-				'SourceHost' => $currentHost,
-				'Confidence' => 'high',
-			], $useCookieBackup);
-			return;
-		}
-
-		// 1.2) Paid: любая UTM/click-id метка
 		if (!empty($utm)) {
 			self::Save([
-				'Channel' => 'paid',
+				'Channel' => self::GetTaggedChannel($utm),
 				'FirstSeen' => $now,
 				'Landing' => $landing,
 				'Utm' => $utm,
 				'SourceHost' => $currentHost,
-				'Confidence' => self::GetPaidConfidence($utm),
 			], $useCookieBackup);
 			return;
 		}
@@ -220,6 +215,9 @@ final class TrafficSourceCapture
 		$channelHuman = [
 			'ai' => 'ИИ-чат',
 			'paid' => 'Реклама',
+			'email' => 'Рассылка',
+			'social' => 'Социальные сети',
+			'tagged' => 'Переход по метке',
 			'organic' => 'SEO (поиск)',
 			'referral' => 'Переход с сайта',
 			'direct' => 'Прямой',
@@ -229,11 +227,8 @@ final class TrafficSourceCapture
 
 		$details = [];
 
-		if ($channel === 'ai' || $channel === 'paid') {
-			$utm = (isset($data['Utm']) && is_array($data['Utm'])) ? $data['Utm'] : [];
-			if (!empty($utm)) {
-				$details[] = 'UTM: '.self::BuildQuery($utm);
-			}
+		if (!empty($data['Utm']) && is_array($data['Utm'])) {
+			$details[] = 'UTM: '.self::BuildQuery($data['Utm']);
 		}
 
 		if ($channel === 'organic') {
@@ -246,7 +241,7 @@ final class TrafficSourceCapture
 			}
 		}
 
-		if ($channel === 'referral') {
+		if ($channel === 'referral' && empty($data['Utm'])) {
 			if (!empty($data['SourceHost'])) {
 				$details[] = (string)$data['SourceHost'];
 			}
@@ -285,7 +280,7 @@ final class TrafficSourceCapture
 		$clickIds = self::ExtractClickIds($utm);
 		$source = '';
 
-		if ($channel === 'ai' || $channel === 'paid') {
+		if (!empty($utm) || $channel === 'ai' || $channel === 'paid') {
 			$source = isset($utm['utm_source']) ? (string)$utm['utm_source'] : '';
 			if ($source === '' && !empty($clickIds)) {
 				$keys = array_keys($clickIds);
@@ -378,7 +373,7 @@ final class TrafficSourceCapture
 	private static function NormalizeStoredData(array $data)
 	{
 		$channel = isset($data['Channel']) ? (string)$data['Channel'] : '';
-		$allowedChannels = ['ai','paid','organic','referral','direct'];
+		$allowedChannels = ['ai','paid','organic','referral','direct','email','social','tagged'];
 		if (!in_array($channel, $allowedChannels, true)) {
 			return [];
 		}
@@ -519,6 +514,9 @@ final class TrafficSourceCapture
 			if (is_array($v)) {
 				$v = reset($v);
 			}
+			if (!is_scalar($v)) {
+				continue;
+			}
 
 			$v = self::CleanText((string)$v, 150);
 			if ($v !== '') {
@@ -542,24 +540,33 @@ final class TrafficSourceCapture
 		return $out;
 	}
 
+	private static function GetTaggedChannel(array $utm)
+	{
+		$source = strtolower($utm['utm_source'] ?? '');
+		$medium = strtolower($utm['utm_medium'] ?? '');
+
+		// Сохраняем приоритет явного канала перед автоматическими метками.
+		if (self::IsAiByUtmStrict($utm)) {
+			return 'ai';
+		}
+		if (isset(self::$MediumChannels[$medium])) {
+			return self::$MediumChannels[$medium];
+		}
+		if (self::ExtractClickIds($utm)) {
+			return 'paid';
+		}
+		if ($medium === '' && in_array($source, self::$AiRefHosts, true)) {
+			return 'ai';
+		}
+
+		return 'tagged';
+	}
+
 	private static function IsAiByUtmStrict(array $utm)
 	{
-		$src = isset($utm['utm_source']) ? strtolower((string)$utm['utm_source']) : '';
-		$med = isset($utm['utm_medium']) ? strtolower((string)$utm['utm_medium']) : '';
-
-		if ($src === '' || $med === '') {
-			return false;
-		}
-
-		if (!in_array($src, self::$AiUtmSources, true)) {
-			return false;
-		}
-
-		if (!in_array($med, self::$AiUtmMediums, true)) {
-			return false;
-		}
-
-		return true;
+		$source = strtolower($utm['utm_source'] ?? '');
+		return strtolower($utm['utm_medium'] ?? '') === 'ai_chat'
+			&& (in_array($source, self::$AiUtmSources, true) || in_array($source, self::$AiRefHosts, true));
 	}
 
 	private static function IsAiByReferrerHost($refHost)
@@ -586,7 +593,7 @@ final class TrafficSourceCapture
 		$channel = isset($data['Channel']) ? (string)$data['Channel'] : '';
 		$utm = (isset($data['Utm']) && is_array($data['Utm'])) ? $data['Utm'] : [];
 
-		if ($channel === 'direct') {
+		if ($channel === 'direct' || $channel === 'tagged') {
 			return 'low';
 		}
 

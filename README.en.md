@@ -1,19 +1,17 @@
 # TrafficSourceCapture
 
-First-touch traffic source capture (UTM / referrer / search engines / AI chats) with **zero external services**.
-Useful when you want to quickly save traffic source context and attach it to a lead (CRM/email/Telegram/DB).
+[Русский](README.md)
 
-## What it does
+Capture the first visit in PHP and attach its source to a lead in your CRM, database or notification. The library stores the visit in the session with an optional backup cookie. It uses no external services.
 
-On the first visit, it detects the channel and details, stores them in `$_SESSION` (optionally in a cookie as a backup),
-and later lets you retrieve a human-readable string or structured data for a lead.
+## Channel selection
 
-Channels:
-- `ai` — AI chats (strict UTM rules: `utm_source` from a whitelist + `utm_medium=ai_chat`, optional referrer fallback)
-- `paid` — ads (any UTM / `gclid` / `yclid` / `fbclid`)
-- `organic` — search (detects search engine + tries to extract the query)
-- `referral` — website referral (external referrer)
-- `direct` — direct visit (no referrer / internal referrer)
+1. A known AI source with `utm_medium=ai_chat` and recognized media take precedence. Examples include `email`, `social`, `organic`, `referral`, and paid media such as `cpc` or `paid_social`.
+2. Otherwise, a recognized click ID implies `paid`. This is a heuristic. Some IDs also occur on unpaid visits.
+3. With no medium, an exact AI service domain in `utm_source` yields `ai`. Unrecognized tracking tags yield `tagged`.
+4. Without tags, the referrer determines the channel. The library detects AI services, search engines and referring sites. Missing or internal referrers yield `direct`.
+
+**Upgrading from 1.1.0** — allow `email`, `social` and `tagged` in your CRM and database before updating. Existing field names and stored first visits are preserved.
 
 ## Installation
 
@@ -28,6 +26,7 @@ Call once early in the request (before form handling):
 ```php
 use Da41b94c\TrafficSource\TrafficSourceCapture;
 
+require __DIR__.'/vendor/autoload.php';
 TrafficSourceCapture::Capture();
 ```
 
@@ -38,18 +37,18 @@ $TrafficText = TrafficSourceCapture::GetHuman();     // for notifications/CRM
 $TrafficData = TrafficSourceCapture::GetLeadData();  // for DB/CRM
 ```
 
-## AI chat UTM example
+## Try a URL locally
 
-To be classified as `ai`, UTM must match the strict whitelist logic:
+From the repository root, pass a landing URL and an optional referrer. The script parses both inputs locally without fetching either page.
 
-- `utm_source=chatgpt`
-- `utm_medium=ai_chat`
+```bash
+php examples/inspect.php 'https://example.com/?utm_source=chatgpt.com'
+php examples/inspect.php 'https://example.com/?utm_source=newsletter&utm_medium=email'
+php examples/inspect.php 'https://example.com/?utm_source=telegram&utm_medium=social'
+php examples/inspect.php 'https://example.com/' 'https://www.google.com/search?q=php'
+```
 
-Example:
-
-`https://example.com/landing?utm_source=chatgpt&utm_medium=ai_chat&utm_campaign=leadgen`
-
-If UTM does not pass the strict AI check, it will be classified as `paid`.
+Expected channels in order — `ai`, `email`, `social`, `organic`.
 
 ## Cookie backup and TTL
 
@@ -67,7 +66,7 @@ TrafficSourceCapture::Capture(null, null, true, 2592000);
 
 `GetLeadData()` returns:
 
-- `traffic_channel` — `ai|paid|organic|referral|direct`
+- `traffic_channel` — `ai|paid|email|social|organic|referral|direct|tagged`
 - `traffic_source` — a short source (e.g., utm_source or search engine name)
 - `traffic_details` — human-readable string (`GetHuman()`)
 - `traffic_raw` — JSON with all stored data

@@ -3,25 +3,22 @@
 
 # TrafficSourceCapture
 
-First-touch фиксация источника трафика (UTM / click-id / referrer / поисковики / AI-чаты) **без сторонних инструментов**.
-Подходит, когда нужно быстро сохранить источник и приклеить его к заявке (CRM/почта/Telegram/БД).
+[English](README.en.md)
 
-## Что делает
+Библиотека для PHP сохраняет источник первого визита и передаёт его вместе с заявкой в CRM, базу данных или уведомление. Внешние сервисы не нужны.
 
-На первом касании определяет канал и детали, сохраняет их в `$_SESSION` (и опционально в cookie как backup),
-а позже позволяет получить человекочитаемую строку или структурированные данные для заявки.
+Например, человек пришёл из рассылки, вернулся по прямой ссылке и отправил форму. Пока сохранён первый визит, в заявке останутся канал `email` и исходные метки.
 
-Каналы:
-- `ai` — ИИ-чаты (строго по UTM: `utm_source` из whitelist + `utm_medium=ai_chat`, есть fallback по referrer)
-- `paid` — реклама (UTM / click-id: `gclid`, `yclid`, `ysclid`, `gbraid`, `wbraid`, `msclkid` и др.)
-- `organic` — поиск (определение поисковика + попытка вытащить поисковый запрос)
-- `referral` — переход с сайта (внешний referrer)
-- `direct` — прямой заход (нет referrer / внутренний referrer)
+## Как определяется канал
 
-Дополнительно сохраняется `traffic_confidence`:
-- `high` — строгий AI UTM или полный рекламный UTM (`utm_source` + `utm_medium` + `utm_campaign`)
-- `medium` — click-id only, organic, referral, AI по referrer fallback
-- `low` — direct
+1. Сначала проверяются источник ИИ с `utm_medium=ai_chat` и известные значения `utm_medium`. Например, `email` даёт `email`, `social` даёт `social`, а `cpc` и `paid_social` дают `paid`. Поддерживаются также `organic` и `referral`.
+2. Если явного канала нет, известный click-id даёт `paid`. Это эвристика. Некоторые идентификаторы встречаются и у бесплатных переходов.
+3. При пустом `utm_medium` точное совпадение `utm_source` с доменом ИИ-сервиса даёт `ai`. Остальные нераспознанные метки дают `tagged`.
+4. Без меток библиотека проверяет referrer. Она распознаёт ИИ-чаты, поисковики и внешние сайты. Если referrer отсутствует или ведёт на текущий сайт, канал будет `direct`.
+
+**При обновлении с 1.1.0** добавьте `email`, `social` и `tagged` в списки допустимых каналов CRM и БД. Имена полей сохранены. Уже записанный первый визит не пересчитывается.
+
+Уровень уверенности `traffic_confidence` принимает значения `high` для явной пары ИИ-меток и полных рекламных UTM, `low` для `direct` и `tagged`, `medium` для остальных случаев.
 
 ## Установка
 
@@ -36,6 +33,7 @@ composer require da41b94c/traffic-source-capture
 ```php
 use Da41b94c\TrafficSource\TrafficSourceCapture;
 
+require __DIR__.'/vendor/autoload.php';
 TrafficSourceCapture::Capture();
 ```
 
@@ -54,18 +52,18 @@ $TrafficData = TrafficSourceCapture::GetLeadData();  // массив для БД
 - click-id: `yclid`, `gclid`, `fbclid`, `ysclid`, `gbraid`, `wbraid`, `msclkid`, `ttclid`, `vkclid`, `roistat`, `_openstat`
 - дополнительные короткие метки: `from`
 
-## Пример UTM для AI-чата
+## Проверка на своих ссылках
 
-Чтобы переход определился как `ai`, UTM должны соответствовать whitelist-логике:
+Из корня репозитория запустите пример с адресом страницы и при необходимости с referrer. Скрипт разбирает ссылки локально. Он не загружает страницы.
 
-- `utm_source=chatgpt`
-- `utm_medium=ai_chat`
+```bash
+php examples/inspect.php 'https://example.com/?utm_source=chatgpt.com'
+php examples/inspect.php 'https://example.com/?utm_source=newsletter&utm_medium=email'
+php examples/inspect.php 'https://example.com/?utm_source=telegram&utm_medium=social'
+php examples/inspect.php 'https://example.com/' 'https://www.google.com/search?q=php'
+```
 
-Пример:
-
-`https://example.com/landing?utm_source=chatgpt&utm_medium=ai_chat&utm_campaign=leadgen`
-
-Если UTM не проходят строгую проверку AI — они попадут в `paid`.
+Результаты по порядку — `ai`, `email`, `social`, `organic`.
 
 ## Cookie backup и TTL
 
@@ -104,7 +102,7 @@ TrafficSourceCapture::Capture(null, null, true, 2592000);
 
 Ключевые поля:
 
-- `traffic_channel` — `ai|paid|organic|referral|direct`
+- `traffic_channel` — `ai|paid|email|social|organic|referral|direct|tagged`
 - `traffic_source` — краткий источник (например, `utm_source`, название поисковика, домен referrer или имя click-id)
 - `traffic_medium` — `utm_medium`
 - `traffic_campaign` — `utm_campaign`

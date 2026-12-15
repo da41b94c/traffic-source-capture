@@ -400,4 +400,36 @@ $T->Run('Cookie restore sanitizes payload and drops unknown fields', function ()
 	AssertSame('medium', $data['Confidence']);
 });
 
+$T->Run('Tagged visits keep the first channel and source through CRM export and cookie restore', function () {
+	$server = ['HTTP_HOST' => 'example.com', 'REQUEST_URI' => '/offer'];
+	$cases = [
+		['newsletter', 'Email', 'email', 'medium'],
+		['telegram', 'social', 'social', 'medium'],
+		['telegram', 'paid_social', 'paid', 'medium'],
+		['google', 'organic', 'organic', 'medium'],
+		['partner', 'referral', 'referral', 'medium'],
+		['chatgpt.com', '', 'ai', 'medium'],
+		['chatgpt.com', 'ai_chat', 'ai', 'high'],
+		['chatgpt.com', 'cpc', 'paid', 'medium'],
+		['chatgpt.com.example.org', '', 'tagged', 'low'],
+		['partner', 'custom', 'tagged', 'low'],
+	];
+	foreach ($cases as list($source, $medium, $channel, $confidence)) {
+		TrafficSourceCapture::Clear(false);
+		$tags = ['utm_source' => $source, 'utm_medium' => $medium];
+		TrafficSourceCapture::Capture($server, $tags, false);
+		TrafficSourceCapture::Capture($server, ['gclid' => 'later'], false);
+		$lead = TrafficSourceCapture::GetLeadData();
+		AssertSame($channel, $lead['traffic_channel'], $source.' / '.$medium);
+		AssertSame($source, $lead['traffic_source']);
+		AssertSame($confidence, $lead['traffic_confidence']);
+		AssertContains('utm_source='.$source, $lead['traffic_details']);
+
+		$_COOKIE[TrafficSourceCapture::CookieKey] = $lead['traffic_raw'];
+		TrafficSourceCapture::Clear(false);
+		TrafficSourceCapture::Capture($server, [], true);
+		AssertSame($lead, TrafficSourceCapture::GetLeadData());
+	}
+});
+
 exit($T->Summary());
